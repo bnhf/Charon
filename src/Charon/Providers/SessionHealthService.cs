@@ -9,7 +9,7 @@ using System.Text.Json;
 using Charon.Config;
 using Charon.Tuner;
 
-namespace Charon.Providers;
+namespace Charon.Providers; 
 
 public sealed class SessionHealthService : IAsyncDisposable
 {
@@ -214,8 +214,12 @@ private static void RestoreExtensionsNode(string prefsPath, JsonNode savedExtens
                         return ws;
 
                     ws?.Dispose();
+                    string? freshUrl = await WaitForPageWebSocketUrlAsync(cdpPort, TimeSpan.FromSeconds(5), ct);
+                    if (!string.IsNullOrWhiteSpace(freshUrl))
+                        wsUrl = freshUrl;
+
                     ws = new ClientWebSocket();
-                    await ws.ConnectAsync(new Uri(wsUrl), ct);
+                    await ws.ConnectAsync(new Uri(wsUrl!), ct);
                     await SendCdpCommandAsync(ws, cmdId++, "Page.enable", new { }, ct);
                     await SendCdpCommandAsync(ws, cmdId++, "Emulation.setFocusEmulationEnabled", new { enabled = true }, ct);
                     return ws;
@@ -233,6 +237,8 @@ private static void RestoreExtensionsNode(string prefsPath, JsonNode savedExtens
                             _log("[Health] A tuner became active mid-check — stopping keep-alive pass immediately.");
                             return;
                         }
+						try
+                        {
 
                         var activeWs = await EnsureConnectedAsync();
 
@@ -354,6 +360,22 @@ private static void RestoreExtensionsNode(string prefsPath, JsonNode savedExtens
 
                         ParseHealthResult(provider, json, expiredNames, expiringNames);
                         _lastCheckedUtc[provider.Manifest.Id] = DateTime.UtcNow;
+                    }
+                        catch (WebSocketException ex)
+                        {
+                            ws?.Dispose();
+                            ws = null;
+
+                            if (!_isServerIdle())
+                            {
+                                _log("[Health] A tuner became active mid-check — stopping keep-alive pass immediately.");
+                                return;
+                            }
+
+                           _log($"[Health] [WARN] {provider.Manifest.Name}: Chrome connection dropped ({ex.Message}); continuing to next provider.");
+                            if (chromeProc is { HasExited: true })
+                                return;
+                        }
                     }
                 }
                 finally

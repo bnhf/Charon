@@ -246,11 +246,7 @@ public class ProviderManager
             File.WriteAllText(manifestPath, JsonSerializer.Serialize(autoManifest, JsonOptions), new UTF8Encoding(false));
         }
 
-        if (!File.Exists(channelsPath))
-        {
-            if (isWbd)
-            {
-                const string wbdDefaultChannels = """
+        const string wbdDefaultChannels = """
                     [
                       {
                         "id": "hgtv",
@@ -374,9 +370,13 @@ public class ProviderManager
                       }
                     ]
                     """;
+                if (!File.Exists(channelsPath))
+        {
+            if (isWbd)
+            {
                 File.WriteAllText(channelsPath, wbdDefaultChannels, new UTF8Encoding(false));
             }
-			else if (isCnn)
+            else if (isCnn)
             {
                 const string cnnDefaultChannels = """
                     [
@@ -1942,8 +1942,7 @@ public class ProviderManager
                   opacity: 0 !important;
                   pointer-events: none !important;
                 }
-
-                /* Hulu's rebuffering screen (black mask with a gray bar), shown while the video keeps playing */
+                 /* Hulu's rebuffering screen (black mask with a gray bar), shown while the video keeps playing */
                 #web-player-app .loading-screen-container {
                   display: none !important;
                 }
@@ -4161,6 +4160,25 @@ public class ProviderManager
             channels = JsonSerializer.Deserialize<List<ProviderChannel>>(File.ReadAllText(channelsPath), JsonOptions) ?? [];
         }
         catch { }
+
+        if (isWbd && channels.Any(c => c.Url?.Contains("://watch.", StringComparison.OrdinalIgnoreCase) == true))
+        {
+            var oldById = channels
+                .GroupBy(c => c.Id, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            channels = ParseChannelsJson(wbdDefaultChannels);
+            foreach (var ch in channels)
+            {
+                if (oldById.TryGetValue(ch.Id, out var old))
+                {
+                    ch.IsHidden = old.IsHidden;
+                    ch.ChannelNumber = old.ChannelNumber;
+                }
+            }
+
+            File.WriteAllText(channelsPath, FormatChannelsJson(channels), new UTF8Encoding(false));
+        }
 
         _providers.Add(new LoadedProvider
         {

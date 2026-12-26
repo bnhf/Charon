@@ -119,6 +119,7 @@
     }
   };
 
+  // Run once immediately so ChromeTuner's Runtime.evaluate (userGesture: true) executes play/expand with gesture privileges
   checkPlayer();
 
   if (window.__charonTunerActive) return;
