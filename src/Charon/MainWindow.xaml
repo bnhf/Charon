@@ -5,7 +5,7 @@
         Width="980" Height="700"
         WindowStartupLocation="CenterScreen"
         Background="#18181B" Foreground="#F4F4F5">
-    <Grid Margin="18">
+    <Grid Margin="18"> 
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -34,6 +34,9 @@
                     <Button x:Name="BtnCheckUpdate" Content="Check for Updates" Click="BtnCheckUpdate_Click"
                             Padding="12,8" Background="#3F3F46" Foreground="#F4F4F5" FontWeight="SemiBold" BorderThickness="0" Margin="0,0,8,0"
                             ToolTip="Check GitHub (nuken/Charon) for the latest release"/>
+					<Button x:Name="BtnCopyDiag" Content="Copy Diagnostics" Click="BtnCopyDiag_Click"
+                            Padding="12,8" Background="#3F3F46" Foreground="#F4F4F5" FontWeight="SemiBold" BorderThickness="0" Margin="0,0,8,0"
+                            ToolTip="Copy environment diagnostics and recent server logs to the clipboard"/>		
                     <Button Content="Copy M3U URL" Click="BtnCopyM3u_Click"
                             Padding="14,8" Background="#0284C7" Foreground="White" FontWeight="SemiBold" BorderThickness="0"/>
                 </StackPanel>

@@ -18,7 +18,7 @@ using System.Net.Http;
 using System.Reflection;
 using System.Text.Json;
 
-namespace Charon;
+namespace Charon; 
 
 public partial class MainWindow : Window
 {
@@ -86,8 +86,7 @@ _server.ConfigOrLineupChanged += () => Dispatcher.InvokeAsync(() =>
             await _server.StartAsync();
             TxtM3uUrl.Text = $"http://{_config.ResolvedLanIp}:{_config.ResolvedPort}/playlist.m3u";
             _healthService.Start();
-
-            // Environment report runs in the background so it never delays startup.
+			 // Environment report runs in the background so it never delays startup.
             SystemDiagnostics.StartMonitoring(_config, AppendLog);
             _ = SystemDiagnostics.LogStartupReportAsync(_config, AppendLog);
         };
@@ -97,7 +96,7 @@ _server.ConfigOrLineupChanged += () => Dispatcher.InvokeAsync(() =>
         Closed += async (_, _) =>
         {
             SystemDiagnostics.StopMonitoring();
-            await _healthService.DisposeAsync();
+			await _healthService.DisposeAsync();
             RemoveSystemTrayIcon();
             await _server.DisposeAsync();
         };
@@ -675,6 +674,21 @@ _server.ConfigOrLineupChanged += () => Dispatcher.InvokeAsync(() =>
         }
     }
 	
+	private void BtnCopyDiag_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string report = SystemDiagnostics.GetReportText();
+            string combined = $"=== CHARON DIAGNOSTICS ==={Environment.NewLine}{report}{Environment.NewLine}{Environment.NewLine}=== RECENT LOGS ==={Environment.NewLine}{TxtLogs.Text}";
+            Clipboard.SetDataObject(combined, false);
+            AppendLog("[UI] Copied diagnostics and recent logs to clipboard.");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[UI] Clipboard busy, please click Copy Diagnostics again ({ex.Message})");
+        }
+    }
+	
 	internal static string GetCurrentAppVersion()
     {
         string raw = Assembly.GetEntryAssembly()
@@ -967,10 +981,10 @@ _server.ConfigOrLineupChanged += () => Dispatcher.InvokeAsync(() =>
         if (_isInitializing) return;
 
         int oldX = _config.CustomX, oldY = _config.CustomY;
-        if (int.TryParse(TxtCustomX.Text, out int x)) _config.CustomX = x;
+		if (int.TryParse(TxtCustomX.Text, out int x)) _config.CustomX = x;
         if (int.TryParse(TxtCustomY.Text, out int y)) _config.CustomY = y;
         _config.Save();
-        if (oldX != _config.CustomX || oldY != _config.CustomY)
+		if (oldX != _config.CustomX || oldY != _config.CustomY)
             AppendLog($"[Config] Saved custom window position: {_config.CustomX},{_config.CustomY}");
     }
 
