@@ -90,9 +90,12 @@ public sealed class ChromeTuner
             try
             {
                 KillChromeProcessesForPortOrProfile(48600 + id, GetTunerProfilePath(id));
-                SyncAuthFromTuner1(id, forceFullSync: true);
+                SyncAuthFromTuner1(id, forceFullSync: true, logCallback);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                logCallback?.Invoke($"[Auth] Failed syncing profile to Tuner {id}: {ex.Message}");
+            }
         }
         logCallback?.Invoke("[Auth] Single Sign-In session synced from Tuner 1 to Tuners 2, 3, and 4.");
     }
@@ -109,11 +112,25 @@ public sealed class ChromeTuner
         int debugPort = 48600 + tunerId;
         int wsPort = 48700 + tunerId;
         (string extDir, string extensionId, string extVersion) = EnsureTabCaptureExtension(tunerId, wsPort, provider);
-        string tunerProfile = PrepareTunerProfile(tunerId, debugPort, extVersion);
+        string tunerProfile = PrepareTunerProfile(tunerId, debugPort, extVersion, logCallback);
 
         using var httpListener = new HttpListener();
         httpListener.Prefixes.Add($"http://127.0.0.1:{wsPort}/");
         httpListener.Start();
+		
+		int offset = (tunerId - 1) * 24;
+        int initX = _config.WindowPlacement switch
+        {
+            WindowPlacementMode.VisibleDebug => 50 + (tunerId * 30),
+            WindowPlacementMode.CustomCoordinates => _config.CustomX + offset,
+            _ => -3200 + offset
+        };
+        int initY = _config.WindowPlacement switch
+        {
+            WindowPlacementMode.VisibleDebug => 50 + (tunerId * 30),
+            WindowPlacementMode.CustomCoordinates => _config.CustomY + offset,
+            _ => 0
+        };
 
         string chromeArgs = string.Join(" ",
         [
@@ -125,6 +142,7 @@ public sealed class ChromeTuner
             $"--allowlisted-extension-id={extensionId}",
             $"--app=\"{channel.Url}\"",
             $"--window-size={WindowWidth},{WindowHeight}",
+            $"--window-position={initX},{initY}",
             "--force-device-scale-factor=1",
             "--force-color-profile=srgb",
             "--autoplay-policy=no-user-gesture-required",
@@ -164,10 +182,22 @@ public sealed class ChromeTuner
         }) ?? throw new InvalidOperationException("Failed to start Chrome process.");
 
         try { chromeProcess.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
+		
+		int cleaningUp = 0;
+        chromeProcess.EnableRaisingEvents = true;
+        chromeProcess.Exited += (_, _) =>
+        {
+            if (Volatile.Read(ref cleaningUp) == 0 && !ct.IsCancellationRequested)
+            {
+                int? code = null;
+                try { code = chromeProcess.ExitCode; } catch { }
+                logCallback?.Invoke($"[Tuner {tunerId}] Chrome exited unexpectedly (code {code?.ToString() ?? "?"}) at +{tuneTimer.Elapsed.TotalSeconds:F1}s.");
+            }
+        };
 
        Process? ffmpegProcess = null;
         int webmStreamActive = 0;
-        long bytesDelivered = 0;
+		long bytesDelivered = 0;
         bool endLogged = false;
         string SessionStats()
         {
@@ -209,7 +239,7 @@ public sealed class ChromeTuner
 
             _ = Task.Run(async () =>
             {
-                var stderrLog = logCallback is null ? null : new RepeatLineCollapser(logCallback, $"[FFmpeg {tunerId}] ");
+				 var stderrLog = logCallback is null ? null : new RepeatLineCollapser(logCallback, $"[FFmpeg {tunerId}] ");
                 try
                 {
                     while (!ct.IsCancellationRequested &&
@@ -220,7 +250,7 @@ public sealed class ChromeTuner
                     }
                 }
                 catch { }
-                finally { try { stderrLog?.Flush(); } catch { } }
+				 finally { try { stderrLog?.Flush(); } catch { } }
             }, ct);
 
             // 3. Create bounded memory queue & dedicated FFmpeg stdin writer pump
@@ -246,20 +276,22 @@ public sealed class ChromeTuner
                 }
                 finally
                 {
+					Volatile.Write(ref cleaningUp, 1);
                     try { ffmpegProcess.StandardInput.Close(); } catch { }
                 }
             }, ct);
 
-            // 4. Accept requests from the extension. /log is answered immediately; WebSocket upgrades are
+             // 4. Accept requests from the extension. /log is answered immediately; WebSocket upgrades are
             //    queued for the stream receiver below. (When both ran on one loop, /log requests waited
             //    behind an open WebSocket and only appeared after it closed.)
             var wsRequests = Channel.CreateUnbounded<HttpListenerContext>();
 
             _ = Task.Run(async () =>
             {
-                using var reg = ct.Register(() => { try { httpListener.Stop(); } catch { } });
+				using var reg = ct.Register(() => { try { httpListener.Stop(); } catch { } });
                 try
                 {
+                    
                     while (!ct.IsCancellationRequested)
                     {
                         var ctx = await httpListener.GetContextAsync();
@@ -310,11 +342,11 @@ public sealed class ChromeTuner
 
                         while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
                         {
-                            var result = await ws.ReceiveAsync(buffer, ct);
+                             var result = await ws.ReceiveAsync(buffer, ct);
                             if (result.MessageType == WebSocketMessageType.Close)
                                 break;
 
-                            if (result.Count > 0)
+                             if (result.Count > 0)
                             {
                                 if (!loggedStart)
                                 {
@@ -330,8 +362,7 @@ public sealed class ChromeTuner
                                 totalBytesWritten += result.Count;
                             }
                         }
-
-                        if (totalBytesWritten > 0)
+						if (totalBytesWritten > 0)
                             break;
 
                         if (!ct.IsCancellationRequested)
@@ -347,7 +378,7 @@ public sealed class ChromeTuner
                 }
                 finally
                 {
-                    wsRequests.Writer.TryComplete();
+					wsRequests.Writer.TryComplete();
                     pipeChannel.Writer.TryComplete();
                 }
             }, ct);
@@ -370,9 +401,10 @@ public sealed class ChromeTuner
                 }
 
                 await outputStream.WriteAsync(outBuf.AsMemory(0, read), ct);
-                bytesDelivered += read;
 
-                if (!firstTsPacketLogged)
+                bytesDelivered += read;
+				
+				if (!firstTsPacketLogged)
                 {
                     firstTsPacketLogged = true;
                     await outputStream.FlushAsync(ct);
@@ -390,10 +422,9 @@ public sealed class ChromeTuner
         }
         finally
         {
-            // Any other way out (an unexpected exception) still gets one end-of-stream line.
+			// Any other way out (an unexpected exception) still gets one end-of-stream line.
             if (!endLogged)
                 logCallback?.Invoke($"[Tuner {tunerId}] Stream ended ({channel.Name}) {SessionStats()}.");
-
             try { httpListener.Stop(); } catch { }
 
             try
@@ -560,8 +591,8 @@ public sealed class ChromeTuner
 
                 int msgId = 10;
                 int recoveryAttempts = 0;
-
-                // Logs a Chrome update since the last tune, and Chrome's GPU/encoder status the first time
+				
+				 // Logs a Chrome update since the last tune, and Chrome's GPU/encoder status the first time
                 // this Chrome version is seen in this run (no connection is made after that).
                 void ProbeChromeInBackground() => _ = Task.Run(() =>
                 {
@@ -573,16 +604,14 @@ public sealed class ChromeTuner
                 {
                     recoveryAttempts++;
                     logCallback?.Invoke($"[Tuner {tunerId}] No WebM stream after +{startupWatch.Elapsed.TotalSeconds:F1}s — reloading tab & extension (retry {recoveryAttempts}/2)...");
-
-                    // Quick look at the page before the reload wipes it. Hard 1s budget, no screenshot,
+                     // Quick look at the page before the reload wipes it. Hard 1s budget, no screenshot,
                     // so a frozen page can't hold up the retry.
                     await CdpDiagnostics.LogPageStateAsync(pageWsUrl, tunerId, $"before retry {recoveryAttempts}", screenshot: false, TimeSpan.FromSeconds(1), logCallback, ct);
                     if (recoveryAttempts == 1)
                         ProbeChromeInBackground();
                     if (ws.State != WebSocketState.Open)
                         logCallback?.Invoke($"[Tuner {tunerId}] CDP control connection is {ws.State}; the tab reload command cannot be sent.");
-
-                    await SendCdpCommandAsync(ws, msgId++, "Page.reload", new { ignoreCache = false }, ct);
+					await SendCdpCommandAsync(ws, msgId++, "Page.reload", new { ignoreCache = false }, ct);
 					await Task.Delay(300, ct);
                     try { await TryLoadUnpackedExtensionAsync(100 + recoveryAttempts, unloadFirst: true); } catch { }
                 }
@@ -648,7 +677,7 @@ public sealed class ChromeTuner
                     }
                 }
 
-                // Give the last retry a few seconds, then record the final state if capture never started.
+                 // Give the last retry a few seconds, then record the final state if capture never started.
                 if (!isStreamActive() && recoveryAttempts > 0)
                 {
                     while (!isStreamActive() && startupWatch.Elapsed.TotalSeconds < 16)
@@ -665,8 +694,8 @@ public sealed class ChromeTuner
                 // After the startup window, so it never competes with the tune itself.
                 if (recoveryAttempts == 0)
                     ProbeChromeInBackground();
-
-                await Task.Delay(Timeout.Infinite, ct);
+				
+				await Task.Delay(Timeout.Infinite, ct);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -760,7 +789,7 @@ public sealed class ChromeTuner
 
         string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Charon.exe");
         DateTime buildUtc = File.Exists(exePath) ? File.GetLastWriteTimeUtc(exePath) : DateTime.UtcNow;
-        string extVersion = $"45.{buildUtc.Month * 100 + buildUtc.Day}.{buildUtc.Hour * 100 + buildUtc.Minute}.{buildUtc.Second}";
+        string extVersion = $"46.{buildUtc.Month * 100 + buildUtc.Day}.{buildUtc.Hour * 100 + buildUtc.Minute}.{buildUtc.Second}";
 
         string keyFile = Path.Combine(baseExtDir, "rsa_spki_v20.b64");
         byte[] spkiBytes;
@@ -1009,7 +1038,7 @@ public sealed class ChromeTuner
           const t0 = performance.now();
           const since = () => '+' + Math.round(performance.now() - t0) + 'ms';
           const trackState = (t) => t ? t.readyState + (t.muted ? '/muted' : '') : 'none';
-
+          
           try {
             const stream = await navigator.mediaDevices.getUserMedia({
               audio: {
@@ -1038,7 +1067,7 @@ public sealed class ChromeTuner
             if (videoTrack && 'contentHint' in videoTrack) {
               videoTrack.contentHint = 'motion';
             }
-
+            
             const vs = videoTrack ? videoTrack.getSettings() : {};
             log('Tab capture ready ' + since() + ': video ' + (vs.width || '?') + 'x' + (vs.height || '?') +
                 '@' + (vs.frameRate ? Math.round(vs.frameRate) : '?') + ' (' + trackState(videoTrack) + '), audio ' + trackState(audioTrack));
@@ -1075,10 +1104,10 @@ public sealed class ChromeTuner
                 audioBitsPerSecond: 256000,
                 videoKeyFrameIntervalDuration: 2000
               });
-
+              
               let gotData = false;
               activeRecorder.ondataavailable = (e) => {
-                if (e.data && e.data.size > 0) {
+                 if (e.data && e.data.size > 0) {
                   gotData = true; // Charon logs "WebM stream active" when this data arrives
                   if (ws.readyState === WebSocket.OPEN) {
                     ws.send(e.data);
@@ -1092,8 +1121,8 @@ public sealed class ChromeTuner
               activeRecorder.onstop = () => log('MediaRecorder stopped ' + since() + ' (video ' + trackState(videoTrack) + ', audio ' + trackState(audioTrack) + ')');
 
               activeRecorder.start(100);
-
-              // Only if nothing is flowing after 3s: report why, and whether this machine can encode
+              
+               // Only if nothing is flowing after 3s: report why, and whether this machine can encode
               // the H.264 profile we picked (hardware and software). A healthy tune does no extra work.
               setTimeout(() => {
                 if (gotData) return;
@@ -1127,7 +1156,7 @@ public sealed class ChromeTuner
         return (extDir, extensionId, extVersion);
     }
             
-    private string PrepareTunerProfile(int tunerId, int debugPort, string extVersion)
+    private string PrepareTunerProfile(int tunerId, int debugPort, string extVersion, Action<string>? logCallback = null)
 {
     string tunerDir = GetTunerProfilePath(tunerId);
     KillChromeProcessesForPortOrProfile(debugPort, tunerDir);
@@ -1150,11 +1179,11 @@ public sealed class ChromeTuner
     if (tunerId == 1)
         return tunerDir;
 
-    SyncAuthFromTuner1(tunerId, forceFullSync: false);
+    SyncAuthFromTuner1(tunerId, forceFullSync: false, logCallback);
     return tunerDir;
 }
 
-    private void SyncAuthFromTuner1(int targetTunerId, bool forceFullSync)
+    private void SyncAuthFromTuner1(int targetTunerId, bool forceFullSync, Action<string>? logCallback = null)
     {
         if (targetTunerId == 1) return;
 
@@ -1172,7 +1201,7 @@ public sealed class ChromeTuner
             string localStateDst = Path.Combine(targetDir, "Local State");
             if (File.Exists(localStateSrc))
             {
-                CopyFileUnlocked(localStateSrc, localStateDst);
+                CopyFileUnlocked(localStateSrc, localStateDst, logCallback);
             }
 
             string tuner1Cookies = Path.Combine(tuner1Default, "Network", "Cookies");
@@ -1186,20 +1215,20 @@ public sealed class ChromeTuner
 
             if (needsFullSync)
             {
-                CopyDirectorySafe(tuner1Default, targetDefault);
+                CopyDirectorySafe(tuner1Default, targetDefault, logCallback);
             }
             else
             {
                 if (File.Exists(tuner1Cookies))
                 {
                     Directory.CreateDirectory(Path.Combine(targetDefault, "Network"));
-                    CopyFileUnlocked(tuner1Cookies, targetCookies);
+                    CopyFileUnlocked(tuner1Cookies, targetCookies, logCallback);
                 }
             }
         }
     }
 
-    private static void CopyFileUnlocked(string sourcePath, string destPath)
+    private static void CopyFileUnlocked(string sourcePath, string destPath, Action<string>? logCallback = null)
     {
         try
         {
@@ -1211,11 +1240,15 @@ public sealed class ChromeTuner
             using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.Read);
             src.CopyTo(dst);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            logCallback?.Invoke($"[Auth] Could not copy {Path.GetFileName(sourcePath)} to {Path.GetFileName(Path.GetDirectoryName(destPath))}: {ex.Message}");
+        }
     }
 
     private static void KillChromeProcessesForPortOrProfile(int debugPort, string profileDir)
     {
+        bool closedViaCdp = false;
         try
         {
             using var cts = new CancellationTokenSource(200);
@@ -1230,8 +1263,28 @@ public sealed class ChromeTuner
                     ws.ConnectAsync(new Uri(wsUrl), cts.Token).GetAwaiter().GetResult();
                     SendCdpCommandAsync(ws, 1, "Browser.close", new { }, cts.Token).GetAwaiter().GetResult();
                     Thread.Sleep(120);
+                    closedViaCdp = true;
                 }
             }
+        }
+        catch { }
+
+        if (closedViaCdp || string.IsNullOrWhiteSpace(profileDir))
+            return;
+
+        // Fallback: if CDP wasn't reachable (e.g. canceled mid-startup or single-instance handoff),
+        // terminate only chrome.exe processes tied to this specific tuner profile.
+        try
+        {
+            string escaped = profileDir.Replace("'", "''");
+            using var killer = Process.Start(new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -NonInteractive -Command \"Get-CimInstance Win32_Process -Filter \\\"Name='chrome.exe'\\\" | Where-Object {{ $_.CommandLine -like '*{escaped}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            killer?.WaitForExit(2000);
         }
         catch { }
     }
@@ -1245,7 +1298,7 @@ public sealed class ChromeTuner
         catch { }
     }
 
-    private static void CopyDirectorySafe(string sourceDir, string targetDir)
+    private static void CopyDirectorySafe(string sourceDir, string targetDir, Action<string>? logCallback = null)
     {
         Directory.CreateDirectory(targetDir);
         foreach (string file in Directory.GetFiles(sourceDir))
@@ -1258,7 +1311,7 @@ public sealed class ChromeTuner
             {
                 continue;
             }
-            CopyFileUnlocked(file, Path.Combine(targetDir, fileName));
+            CopyFileUnlocked(file, Path.Combine(targetDir, fileName), logCallback);
         }
 
         foreach (string subDir in Directory.GetDirectories(sourceDir))
@@ -1269,7 +1322,7 @@ public sealed class ChromeTuner
     or "Extensions" or "Extension State" or "Extension Rules" or "Extension Scripts"
     or "Local Extension Settings" or "Sync Extension Settings")
     continue;
-            CopyDirectorySafe(subDir, Path.Combine(targetDir, dirName));
+            CopyDirectorySafe(subDir, Path.Combine(targetDir, dirName), logCallback);
         }
     }
 

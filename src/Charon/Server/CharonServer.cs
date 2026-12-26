@@ -90,8 +90,8 @@ public sealed class CharonServer : IAsyncDisposable
         _app.MapGet("/api/status", () => Results.Ok(GetStatusPayload()));
 
         _app.MapGet("/api/logs", () => Results.Ok(_recentLogs.ToArray()));
-
-        // Plain-text environment report (startup report + Chrome capabilities) for bug reports.
+		
+		// Plain-text environment report (startup report + Chrome capabilities) for bug reports.
         _app.MapGet("/api/diagnostics", () => Results.Text(SystemDiagnostics.GetReportText(), "text/plain; charset=utf-8"));
 
         _app.MapGet("/api/providers", () =>
@@ -360,6 +360,11 @@ public sealed class CharonServer : IAsyncDisposable
             await ctx.Response.WriteAsync("All tuner slots are currently in use.");
             return;
         }
+		
+		string clientIp = SystemDiagnostics.MaskIp(ctx.Connection.RemoteIpAddress?.MapToIPv4().ToString() ?? "unknown");
+        string ua = ctx.Request.Headers.UserAgent.ToString();
+        if (ua.Length > 60) ua = ua[..60] + "...";
+        _log($"[Server] Tuner {tunerId} requested by {clientIp}{(string.IsNullOrEmpty(ua) ? "" : $" ({ua})")} -> {provider.Manifest.Name}: {channel.Name}");
 
         try
         {
@@ -473,6 +478,7 @@ public sealed class CharonServer : IAsyncDisposable
     </div>
     <div class="row">
       <button class="btn" onclick="copyM3u()">Copy M3U URL</button>
+	  <button class="btn btn-gray" onclick="copyDiag()">Copy Diagnostics</button>
     </div>
   </div>
 
@@ -822,6 +828,25 @@ function copyM3u() {
     document.execCommand('copy');
     document.body.removeChild(ta);
     alert('Copied: ' + text);
+  }
+}
+
+async function copyDiag() {
+  const [diag, logs] = await Promise.all([
+    fetch('/api/diagnostics').then(r => r.text()),
+    fetch('/api/logs').then(r => r.json())
+  ]);
+  const text = `=== CHARON DIAGNOSTICS ===\n${diag}\n\n=== RECENT LOGS ===\n${logs.join('\n')}`;
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => alert('Copied diagnostics to clipboard.'));
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    alert('Copied diagnostics to clipboard.');
   }
 }
 
