@@ -97,6 +97,11 @@
         #web-player-app .ControlsContainer, #web-player-app .AdUnitView, #web-player-app .PauseAd {
           opacity: 0 !important; pointer-events: none !important;
         }
+        /* Hulu's rebuffering screen: a full-player black mask (.loading-screen-container--masked) with a gray bar,
+           shown whenever the buffer runs low even though the video keeps playing underneath. It comes after
+           .ContentPlayer in the DOM, and .ContentPlayer (position: fixed) is its own stacking context, so the
+           video's z-index can't lift it above this. */
+        #web-player-app .loading-screen-container { display: none !important; }
         #web-player-app .ContentPlayer, #web-player-app .AdPlayer:not(.AdPlayer--hidden) {
           position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
           transform: none !important; margin: 0 !important; background: #000 !important;
