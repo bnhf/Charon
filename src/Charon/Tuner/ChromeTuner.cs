@@ -148,7 +148,6 @@ public sealed class ChromeTuner
             "--autoplay-policy=no-user-gesture-required",
             "--enable-gpu-rasterization",
             "--enable-zero-copy",
-            "--ignore-gpu-blocklist",
             "--enable-accelerated-video-decode",
             "--enable-accelerated-video-encode",
             "--disable-background-media-suspend",
@@ -1134,10 +1133,13 @@ public sealed class ChromeTuner
                 if (codecMatch && typeof VideoEncoder !== 'undefined' && VideoEncoder.isConfigSupported) {
                   const base = { codec: codecMatch[0], width: {{ViewportWidth}}, height: {{ViewportHeight}}, framerate: 60, bitrate: {{VideoBitrate}} };
                   Promise.all(['prefer-hardware', 'prefer-software'].map((hw) =>
-                    VideoEncoder.isConfigSupported(Object.assign({ hardwareAcceleration: hw }, base))
-                      .then((r) => hw.replace('prefer-', '') + '=' + (r.supported ? 'yes' : 'no'))
-                      .catch((err) => hw.replace('prefer-', '') + '=error(' + (err && err.name) + ')')))
-                    .then((results) => log('H.264 encode ' + base.codec + ' ' + base.width + 'x' + base.height + '@60: ' + results.join(', ')));
+                    Promise.race([
+                      VideoEncoder.isConfigSupported(Object.assign({ hardwareAcceleration: hw }, base))
+                        .then((r) => hw.replace('prefer-', '') + '=' + (r.supported ? 'yes' : 'no'))
+                        .catch((err) => hw.replace('prefer-', '') + '=error(' + (err && err.name) + ')'),
+                    new Promise((resolve) => setTimeout(() => resolve(hw.replace('prefer-', '') + '=timeout'), 2000))
+                   ])))
+                   .then((results) => log('H.264 encode ' + base.codec + ' ' + base.width + 'x' + base.height + '@60: ' + results.join(', ')));
                 }
               }, 3000);
             };
