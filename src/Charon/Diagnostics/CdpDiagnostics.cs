@@ -36,11 +36,18 @@ internal static partial class CdpDiagnostics
         try
         {
             using var ws = await ConnectAsync(browserWsUrl, ct);
-            if (ws is null) return;
+            if (ws is null)
+            {
+                log("[Diag] Chrome GPU probe failed: could not connect to browser debug socket.");
+                return;
+            }
 
             var info = await CallAsync(ws, 1, "SystemInfo.getInfo", new { }, TimeSpan.FromSeconds(5), ct);
             if (info is not { } root || !root.TryGetProperty("result", out var result) || !result.TryGetProperty("gpu", out var gpu))
+            {
+                log("[Diag] Chrome GPU probe timed out or returned no GPU info (GPU process may be hung).");
                 return;
+            }
 
             var lines = FormatCapabilities(chromeVersion, gpu);
             lock (Gate) _capabilitiesLoggedFor = chromeVersion;
