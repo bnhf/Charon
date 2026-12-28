@@ -148,7 +148,6 @@ public sealed class ChromeTuner
             "--autoplay-policy=no-user-gesture-required",
             "--enable-gpu-rasterization",
             "--enable-zero-copy",
-            "--ignore-gpu-blocklist",
             "--enable-accelerated-video-decode",
             "--enable-accelerated-video-encode",
             "--disable-background-media-suspend",
