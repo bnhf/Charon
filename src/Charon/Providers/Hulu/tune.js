@@ -24,6 +24,26 @@
 
   if (window.top !== window) return;
 
+  // For the first few seconds after Chrome starts, a saved "Allow" for location still reads as "prompt", and a request
+  // made then never completes. Hulu asks at page load when its saved location is over 4 hours old, and deletes that
+  // location if the request ends up denied. So hold each request until Chrome reports "granted" (15 seconds at most).
+  try {
+    if (navigator.geolocation && !window.__charonGeoWait) {
+      window.__charonGeoWait = true;
+      const origGetPosition = Geolocation.prototype.getCurrentPosition;
+      Geolocation.prototype.getCurrentPosition = function (...args) {
+        const deadline = Date.now() + 15000;
+        const attempt = async () => {
+          let state = 'granted';
+          try { state = (await navigator.permissions.query({ name: 'geolocation' })).state; } catch {}
+          if (state === 'prompt' && Date.now() < deadline) setTimeout(attempt, 250);
+          else origGetPosition.apply(this, args);
+        };
+        attempt();
+      };
+    }
+  } catch {}
+
   // A channel link (/watch/<channel id>) immediately redirects to the current airing (/watch/<airing id>).
   // Remember the URL this page was loaded with, so the tuner can return to the channel if Hulu leaves the player.
   const watchPathRe = /^\/watch\/[0-9a-f-]{36}/i;
@@ -33,11 +53,21 @@
     if (watchPathRe.test(loadedPath)) sessionStorage.setItem('__charonHuluTarget', loadedPath);
   } catch {}
 
-  // Picks the first profile on "Who's watching?" (only shown on accounts with several profiles; that picker has not
-  // been observed live, so its selectors are generic), reloads the channel link once if Hulu leaves the player page,
-  // and answers Hulu's "Are you still watching?" panel.
+  // Accepts Hulu's "Share your location with Hulu" panel, picks the first profile on "Who's watching?" (only shown on
+  // accounts with several profiles; that picker has not been observed live, so its selectors are generic), reloads the
+  // channel link once if Hulu leaves the player page, and answers Hulu's "Are you still watching?" panel.
   const dismissPrompts = () => {
     try {
+      // Hulu shows this panel instead of any page, whatever the path, when its saved location (the "geo" cookie) is missing.
+      const geoOk = document.querySelector('.GeoPrompt button');
+      if (geoOk) {
+        if (Date.now() - (window.__charonHuluGeoClickAt || 0) > 3000) {
+          window.__charonHuluGeoClickAt = Date.now();
+          geoOk.click();
+        }
+        return;
+      }
+
       const path = location.pathname;
       if (path.startsWith('/profiles')) {
         const candidates = Array.from(document.querySelectorAll(
